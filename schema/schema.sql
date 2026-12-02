@@ -28,7 +28,7 @@ CREATE TABLE train_stops (
     stop_seq   INTEGER     NOT NULL CHECK (stop_seq >= 1),
     station_id VARCHAR(10) NOT NULL REFERENCES stations (station_id),
     stop_time  TIME        NOT NULL,
-    PRIMARY KEY (train_no, stop_seq),
+    PRIMARY KEY (train_no, stop_seq)
 );
 
 CREATE INDEX idx_train_stops_station ON train_stops (station_id);
