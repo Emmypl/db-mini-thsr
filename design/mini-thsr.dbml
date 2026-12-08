@@ -1,0 +1,124 @@
+// Mini THSR ERD for dbdiagram.io
+// Matches the tables, columns, keys and foreign keys in schema/schema.sql.
+// The partial occupancy index is documented below rather than exported as a full index.
+
+Project Mini_THSR {
+  database_type: 'PostgreSQL'
+  Note: 'Nine-table booking system. Completed bookings contain 1-5 tickets; the backend must enforce ticket count and prevent overlapping seat allocations using transactions and locks.'
+}
+
+Table users {
+  user_id varchar(20) [pk, not null]
+  name varchar(50) [not null, check: `btrim(name) <> ''`]
+  phone varchar(20)
+  Note: 'Users supplied in users.csv. No login or registration is required.'
+}
+
+Table stations {
+  station_id varchar(10) [pk, not null]
+  name varchar(50) [not null, check: `btrim(name) <> ''`]
+  seq integer [not null, unique, check: `seq > 0`]
+  Note: 'Station sequence always runs from north to south.'
+}
+
+Table trains {
+  train_no varchar(20) [pk, not null]
+  direction char(1) [not null, check: `direction IN ('S', 'N')`]
+  cars integer [not null, check: `cars > 0`]
+  Note: 'Timetable train definition. Train numbers are strings to preserve leading zeros.'
+}
+
+Table train_operating_days {
+  train_no varchar(20) [not null]
+  weekday smallint [not null, check: `weekday BETWEEN 1 AND 7`]
+  indexes {
+    (train_no, weekday) [pk]
+  }
+  Note: 'One operating weekday per row. Monday = 1; Sunday = 7.'
+}
+
+Table train_stops {
+  train_no varchar(20) [not null]
+  stop_seq integer [not null, check: `stop_seq > 0`]
+  station_id varchar(10) [not null]
+  stop_time time [not null]
+  indexes {
+    (train_no, stop_seq) [pk]
+    (train_no, station_id) [unique]
+    (station_id, train_no) [name: 'train_stops_station_idx']
+  }
+  checks {
+    `stop_time < TIME '24:00:00' AND EXTRACT(SECOND FROM stop_time) = 0` [name: 'train_stops_time_format']
+  }
+  Note: 'Stops follow each train travel direction, including northbound trains.'
+}
+
+Table seats {
+  train_no varchar(20) [not null]
+  car_no integer [not null, check: `car_no > 0`]
+  row_no smallint [not null, check: `row_no BETWEEN 1 AND 4`]
+  seat_letter char(1) [not null, check: `seat_letter IN ('A', 'B', 'C', 'D', 'E')`]
+  indexes {
+    (train_no, car_no, row_no, seat_letter) [pk]
+  }
+  Note: '20 seats per car. Window: A/E; aisle: C/D; middle: B. C and D count as adjacent.'
+}
+
+Table train_runs {
+  train_no varchar(20) [not null]
+  service_date date [not null, check: `service_date BETWEEN DATE '2026-12-01' AND DATE '2027-01-31'`]
+  indexes {
+    (train_no, service_date) [pk]
+  }
+  Note: 'One train operating on one date. This row is the planned booking/cancellation lock target.'
+}
+
+Table bookings {
+  booking_id uuid [pk, not null, default: `gen_random_uuid()`]
+  user_id varchar(20) [not null]
+  train_no varchar(20) [not null]
+  service_date date [not null]
+  from_stop_seq integer [not null]
+  to_stop_seq integer [not null]
+  status varchar(10) [not null, default: 'confirmed', check: `status IN ('confirmed', 'cancelled')`]
+  preference varchar(6) [check: `preference IN ('window', 'aisle')`]
+  adjacent boolean [not null, default: false]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  cancelled_at timestamptz
+  indexes {
+    (booking_id, train_no) [unique]
+    (user_id, created_at, booking_id) [name: 'bookings_user_history_idx']
+  }
+  checks {
+    `from_stop_seq < to_stop_seq` [name: 'bookings_forward_segment']
+    `NOT adjacent OR preference IS NULL` [name: 'bookings_exclusive_options']
+    `(status = 'confirmed' AND cancelled_at IS NULL) OR (status = 'cancelled' AND cancelled_at IS NOT NULL)` [name: 'bookings_cancellation_state']
+  }
+  // SQL also defines bookings_confirmed_segment_idx on
+  // (train_no, service_date, from_stop_seq, to_stop_seq) WHERE status = 'confirmed'.
+  Note: 'One user order for one run and journey segment. Completed orders contain 1-5 tickets. Cancellation preserves ticket history. Quantity and overlap rules require backend enforcement.'
+}
+
+Table tickets {
+  booking_id uuid [not null]
+  train_no varchar(20) [not null]
+  car_no integer [not null]
+  row_no smallint [not null]
+  seat_letter char(1) [not null]
+  indexes {
+    (booking_id, car_no, row_no, seat_letter) [pk]
+  }
+  Note: 'One assigned seat per row. train_no is deliberately repeated so composite foreign keys enforce that the seat belongs to the booking train.'
+}
+
+Ref operating_days_train: train_operating_days.train_no > trains.train_no
+Ref stops_train: train_stops.train_no > trains.train_no
+Ref stops_station: train_stops.station_id > stations.station_id
+Ref seats_train: seats.train_no > trains.train_no
+Ref runs_train: train_runs.train_no > trains.train_no
+Ref bookings_user: bookings.user_id > users.user_id
+Ref bookings_run: bookings.(train_no, service_date) > train_runs.(train_no, service_date)
+Ref bookings_departure: bookings.(train_no, from_stop_seq) > train_stops.(train_no, stop_seq)
+Ref bookings_arrival: bookings.(train_no, to_stop_seq) > train_stops.(train_no, stop_seq)
+Ref tickets_booking: tickets.(booking_id, train_no) > bookings.(booking_id, train_no)
+Ref tickets_seat: tickets.(train_no, car_no, row_no, seat_letter) > seats.(train_no, car_no, row_no, seat_letter)

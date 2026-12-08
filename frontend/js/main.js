@@ -5,7 +5,7 @@
  * Then review saveCurrentUser(): it remembers the selected ID across page navigation.
  *
  * GET /users, GET /stations, GET /schedules, POST /bookings, and booking-details GET /bookings make actual requests.
- * The backend must implement these endpoints. Booking overview and cancellation remain TODO.
+ * Booking overview and cancellation also make actual backend requests.
  * TODO marks code that must be implemented later; comments are not executable.
  * Functions starting with render display data; examples/ui-example.js supplies clearly marked previews.
  * redirectToBookingDetails() opens the details page with the ID returned by a successful booking.
@@ -41,6 +41,8 @@
   let bookingPending = false;
   let detailRequestNumber = 0;
   let detailController = null;
+  let historyRequestNumber = 0;
+  let historyController = null;
 
   // Display "No data available" consistently when a field has no value.
   // Zero seats and false are valid values, not missing data.
@@ -196,6 +198,9 @@
   // This only clears displayed content; it does not delete bookings from the database.
   function invalidateUserViews() {
     // Invalidate pending detail requests so a previous user's response cannot reappear.
+    ++historyRequestNumber;
+    if (historyController) historyController.abort();
+    historyController = null;
     ++detailRequestNumber;
     if (detailController) detailController.abort();
     detailController = null;
@@ -647,23 +652,38 @@
     return params;
   }
 
-  // Initialize booking overview search, checking user selection on submission.
-  // For now, only collect parameters and display a notice; no backend lookup is performed.
+  // Fetch the current user's orders; newer searches and user changes invalidate old responses.
   function initializeBookings() {
     const form = document.getElementById("bookings-form");
     if (!form) return;
-    form.addEventListener("submit", function (event) {
+    form.addEventListener("submit", async function (event) {
       event.preventDefault();
       if (!currentUserId) { setMessage("bookings-message", "Select a user first.", true); return; }
       const params = collectBookingsQuery();
-
-      // TODO: Call GET /bookings with params, including the current user_id.
-      // A blank ID searches all bookings, including cancelled ones; otherwise search one ID for this user.
-      // Pass any returned array, including a single result or [], to renderBookings(response).
-      // Do not show a stale response if the user changes while the request is pending.
-      // The void statement below preserves the parameters without issuing a request.
-      void params;
-      setMessage("bookings-message", "Booking search is not available yet.");
+      const userId = currentUserId;
+      const requestNumber = ++historyRequestNumber;
+      if (historyController) historyController.abort();
+      const controller = new AbortController();
+      historyController = controller;
+      emptyTable(document.getElementById("booking-list"), 7, "Loading bookings…");
+      setMessage("bookings-message", "Loading bookings…");
+      try {
+        const bookings = await requestBookingsJson(BOOKINGS_URL + "?" + params.toString(), { method: "GET" }, controller);
+        if (requestNumber !== historyRequestNumber || userId !== currentUserId) return;
+        if (!Array.isArray(bookings) || !bookings.every(function (booking) {
+          return booking && booking.user_id === userId && typeof booking.booking_id === "string" &&
+            Array.isArray(booking.seats) && booking.seats.length === booking.seat_count;
+        })) throw new Error("The Booking API response has an invalid format.");
+        renderBookings(bookings);
+        setMessage("bookings-message", bookings.length ? "Found " + bookings.length + " booking(s)." : "No matching bookings found.");
+      } catch (error) {
+        if (requestNumber !== historyRequestNumber || userId !== currentUserId) return;
+        emptyTable(document.getElementById("booking-list"), 7, "Unable to load bookings.");
+        const reason = error.name === "AbortError" ? "The request timed out." : error.message;
+        setMessage("bookings-message", "Unable to load bookings. " + reason, true);
+      } finally {
+        if (historyController === controller) historyController = null;
+      }
     });
   }
 
@@ -742,24 +762,39 @@
 
   // Initialize the cancellation button. The Back link is handled directly by HTML.
   // Cancellation requires the current user_id and booking_id from the URL.
-  // This only displays an unavailable notice and does not change booking status.
+  // Only a successful server response changes the displayed status.
   function initializeDetail() {
     const cancel = document.getElementById("cancel-booking");
     if (!cancel) return;
     cancel.disabled = true;
     prepareDetailLookup();
-    cancel.addEventListener("click", function () {
+    cancel.addEventListener("click", async function () {
       if (!currentUserId) { setMessage("detail-message", "Select a user first.", true); return; }
       const bookingId = query.get("booking_id") || "";
       if (!bookingId) { setMessage("detail-message", "Select a booking from the Booking Overview page.", true); return; }
 
-      // TODO: POST /bookings/{booking_id}/cancel, encoding the path ID with encodeURIComponent.
-      // Send JSON { user_id: getCurrentUserId() } to cancel the entire booking and all its tickets.
-      // On success, call renderBookingDetails([response]) to show the updated backend status.
-      // Do not mark the booking cancelled optimistically; display backend errors such as ALREADY_CANCELLED.
-      // The void statement below does not alter or cancel a booking.
-      void displayedBooking;
-      setMessage("detail-message", "Cancellation is not available yet. The booking status has not changed.");
+      if (!displayedBooking || displayedBooking.status !== "confirmed" || cancel.disabled) return;
+      const userId = currentUserId;
+      const requestNumber = detailRequestNumber;
+      cancel.disabled = true;
+      setMessage("detail-message", "Cancelling booking…");
+      try {
+        const booking = await requestBookingsJson(BOOKINGS_URL + "/" + encodeURIComponent(bookingId) + "/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: userId })
+        });
+        if (userId !== currentUserId || requestNumber !== detailRequestNumber) return;
+        if (!booking || booking.booking_id !== bookingId || booking.user_id !== userId || booking.status !== "cancelled") {
+          throw new Error("The cancellation response has an invalid format.");
+        }
+        renderBookingDetails([booking]);
+      } catch (error) {
+        if (userId !== currentUserId || requestNumber !== detailRequestNumber) return;
+        const reason = error.name === "AbortError" ? "The request timed out." : error.message;
+        setMessage("detail-message", "Unable to confirm cancellation. " + reason + " Refresh the page to check the current status.", true);
+        cancel.disabled = !displayedBooking || displayedBooking.status !== "confirmed";
+      }
     });
   }
 
