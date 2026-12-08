@@ -1,7 +1,7 @@
 import uuid
 
 from app.core.database import get_connection
-from app.core.errors import invalid
+from app.core.errors import ApiError, invalid, not_found
 from app.core.validation import parse_date, require_str
 from app.repositories.booking_repository import BookingRepository
 from app.repositories.seat_repository import SeatRepository
@@ -120,3 +120,40 @@ class BookingService:
                 bookings.insert_tickets(booking_id, req["train_no"], chosen)
 
             return booking_response(bookings.find(req["user_id"], booking_id)[0])
+    def list_for_user(self, args) -> list[dict]:
+        """GET /bookings?user_id=...[&booking_id=...]"""
+        user_id = require_str(args.get("user_id"), "user_id")
+        raw_id = args.get("booking_id")
+
+        with get_connection() as conn:
+            if not UserRepository(conn).exists(user_id):
+                raise invalid("user does not exist")
+            booking_id = None
+            if raw_id:
+                booking_id = _to_uuid(raw_id)
+                if booking_id is None:
+                    return []   # a malformed id cannot exist -> 200 with []
+            rows = BookingRepository(conn).find(user_id, booking_id)
+        return [booking_response(b) for b in rows]
+
+    def cancel(self, raw_booking_id: str, data) -> dict:
+        """POST /bookings/{id}/cancel: the whole order, never a single ticket."""
+        if not isinstance(data, dict):
+            raise invalid("request body must be a JSON object")
+        user_id = require_str(data.get("user_id"), "user_id")
+        booking_id = _to_uuid(raw_booking_id)
+        if booking_id is None:
+            raise not_found("booking not found")
+
+        with get_connection() as conn:
+            bookings = BookingRepository(conn)
+            with conn.transaction():
+                # Lock the row: two simultaneous cancels -> the second waits, then
+                # sees 'cancelled' and gets ALREADY_CANCELLED instead of cancelling twice.
+                row = bookings.lock_owned(booking_id, user_id)
+                if row is None:   # does not exist OR belongs to someone else
+                    raise not_found("booking not found")
+                if row["status"] == "cancelled":
+                    raise ApiError(409, "ALREADY_CANCELLED", "訂單已經取消")
+                bookings.mark_cancelled(booking_id)
+            return booking_response(bookings.find(user_id, booking_id)[0])
