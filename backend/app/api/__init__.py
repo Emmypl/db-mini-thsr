@@ -4,10 +4,11 @@ from app.api.schedules import schedules_bp
 from app.api.seats import seats_bp
 from app.api.stations import stations_bp
 from app.api.users import users_bp
-
+from app.api.bookings import bookings_bp 
 
 def register_blueprints(app: Flask) -> None:
     app.register_blueprint(users_bp)
     app.register_blueprint(stations_bp)
     app.register_blueprint(schedules_bp)
     app.register_blueprint(seats_bp)
+    app.register_blueprint(bookings_bp)
