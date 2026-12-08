@@ -16,3 +16,8 @@ class UserRepository:
         return self.conn.execute(
             "SELECT user_id, name FROM users ORDER BY user_id"
         ).fetchall()
+    def exists(self, user_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM users WHERE user_id = %s", (user_id,)
+        ).fetchone()
+        return row is not None
