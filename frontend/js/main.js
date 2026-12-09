@@ -41,6 +41,8 @@
   let bookingPending = false;
   let detailRequestNumber = 0;
   let detailController = null;
+  let scheduleRequestNumber = 0;
+  let bookingsRequestNumber = 0;
 
   // Display "No data available" consistently when a field has no value.
   // Zero seats and false are valid values, not missing data.
@@ -346,13 +348,13 @@
     }
 
     // TODO: Call GET /stations here and pass the response to renderStations(response).
-    // Users cannot select stations until the backend list is loaded; do not hard-code stations.
-    // For now, explain that search is unavailable when station options have not loaded.
-    form.querySelector('button[type="submit"]').addEventListener("click", function () {
-      if (!form.elements.from_station_id.value || !form.elements.to_station_id.value) {
-        setMessage("search-message", "Station data has not been loaded. Train search is unavailable.");
+    (async function loadStations() {
+      try {
+        renderStations(await requestBookingsJson("/stations", { method: "GET" }));
+      } catch (error) {
+        setMessage("search-message", "Unable to load stations. " + error.message, true);
       }
-    });
+    }());
     // submit fires when the form is submitted. The browser first validates required fields,
     // and may display built-in validation feedback before this handler executes.
     form.addEventListener("submit", function (event) {
